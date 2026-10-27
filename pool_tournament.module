@@ -311,7 +311,7 @@ function pool_tournament_menu() {
     'type'             => MENU_NORMAL_ITEM,
   );
   $items['player/add'] = array(
-    'title'            => 'Add player',
+    'title'            => 'Add Pool Player',
     'page callback'    => 'pool_tournament_player_add_page',
     'access arguments' => array('manage players'),
     'type'             => MENU_LOCAL_ACTION,
@@ -673,12 +673,26 @@ function pool_tournament_player_add_page() {
 function pool_tournament_player_add_form_page($bundle_config) {
   module_load_include('inc', 'pool_tournament', 'includes/pool_tournament.forms');
   $player = entity_create('player', array('bundle' => $bundle_config['bundle']));
+  // Pre-link to a Backdrop user account passed via ?uid=, e.g. when
+  // routed here straight from creating that account with the Pool Player
+  // role checked -- see pool_tournament_user_register_pool_player_submit().
+  // The player form's own uid field already knows how to display this
+  // (converts to username for the autocomplete textfield), so nothing
+  // else needs to change there.
+  $uid = isset($_GET['uid']) ? (int) $_GET['uid'] : 0;
+  if ($uid && user_load($uid)) {
+    $player->uid = $uid;
+  }
   return backdrop_get_form('pool_tournament_player_form', $player);
 }
 
 function pool_tournament_player_add_title($bundle) {
-  $config = config_get('player.bundle.' . $bundle);
-  return t('Add @type player', array('@type' => isset($config['label']) ? $config['label'] : $bundle));
+  // Unlike player_type (which has multiple real bundles -- singles,
+  // partners, team -- where composing "Add @type player" makes sense),
+  // the player entity only ever has the one bundle ('player'), whose
+  // label is itself "Player" -- composing that with a hardcoded " player"
+  // suffix produced "Add Player player". Just say what it means.
+  return t('Add Pool Player');
 }
 
 // Named _view_page(), not _view() -- EntityPlusController::buildContent()
@@ -1023,6 +1037,12 @@ function pool_tournament_form_alter(&$form, &$form_state, $form_id) {
     module_load_include('inc', 'pool_tournament', 'includes/pool_tournament.forms');
     pool_tournament_tournament_node_form_alter($form, $form_state);
   }
+  // user_register_form is shared by both the public registration page and
+  // admin/people/create (the "Add user account" page TDs actually use) --
+  // see pool_tournament_user_register_pool_player_submit().
+  if ($form_id === 'user_register_form') {
+    $form['#submit'][] = 'pool_tournament_user_register_pool_player_submit';
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1049,6 +1069,25 @@ function pool_tournament_user_delete($account) {
     ->fields(array('uid' => NULL))
     ->condition('uid', $account->uid)
     ->execute();
+}
+
+/**
+ * Submit handler appended to user_register_form -- if the "Pool Player"
+ * role was checked while creating the account, redirect to the Add Pool
+ * Player form afterward (pre-linked to the new account) instead of the
+ * form's own default destination (core's user_register_submit() runs
+ * first and already filtered $form_state['values']['roles'] down to a
+ * flat list of role machine names, and set ['uid'] to the new account's
+ * uid, by the time this runs).
+ */
+function pool_tournament_user_register_pool_player_submit($form, &$form_state) {
+  if (empty($form_state['values']['roles']) || !in_array('pool_player', $form_state['values']['roles'])) {
+    return;
+  }
+  if (empty($form_state['values']['uid'])) {
+    return;
+  }
+  $form_state['redirect'] = array('player/add/player', array('query' => array('uid' => $form_state['values']['uid'])));
 }
 
 /**
