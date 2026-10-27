@@ -71,37 +71,53 @@ function pool_tournament_tournament_node_params($node) {
 }
 
 /**
- * Checks a player's Fargo eligibility against a rating ceiling, via a fresh
- * live lookup (never the player's stored rating -- it could be stale).
+ * Checks a player's eligibility against a rating authority + threshold,
+ * via a fresh live lookup (never the player's stored rating -- it could
+ * be stale).
  *
- * The ceiling is a per-tournament value (see pool_tournament_tournament_
- * extra and pool_tournament_tournament_fargo_ceiling_validate() -- it's a
- * decision the venue makes fresh for each tournament, NOT a property of the
- * tournament_type entity, since the same fargo_limit(_handicapped) type
- * gets reused across many tournaments with different ceilings), so callers
- * pass it in directly rather than this function looking it up itself.
+ * Only the 'fargo' rating_authority bundle has a live data source wired
+ * up (see pool_tournament.fargo.inc) -- any other authority (e.g. APA
+ * Equalizer) has nowhere to look up a live rating from, so eligibility
+ * against it can never be verified and always resolves to 'skip'.
+ *
+ * The threshold is a per-tournament value (see pool_tournament_tournament_
+ * extra and pool_tournament_tournament_rating_validate() -- it's a
+ * decision the venue makes fresh for each tournament, NOT a property of
+ * the tournament_type entity, since the same fargo_limit(_handicapped)
+ * type gets reused across many tournaments with different thresholds),
+ * so callers pass it in directly rather than this function looking it up
+ * itself.
  *
  * @param object $player
  *   A player entity.
- * @param int|NULL $ceiling
- *   The tournament's Fargo rating ceiling, or NULL if none is set (e.g. the
- *   tournament isn't a Fargo-limited type).
+ * @param object|NULL $rating_authority
+ *   The tournament's chosen rating_authority entity, or NULL if none is
+ *   set.
+ * @param string|int|NULL $threshold
+ *   The tournament's rating threshold in that authority's scale, or NULL
+ *   if none is set (e.g. the tournament is plain 'handicapped', which has
+ *   no ceiling).
  *
  * @return array|FALSE
- *   FALSE if the Fargo service itself is unreachable -- see
+ *   FALSE if the rating service itself is unreachable -- see
  *   _pool_tournament_fargo_request(); callers running a batch across many
  *   players must treat this as a hard-stop-the-whole-batch signal, not a
  *   single-player failure, since a down service can't verify anyone.
  *   Otherwise an array:
- *     - 'status': 'eligible', 'ineligible', or 'skip'. 'skip' covers both
- *       "no member_id on file" and "member_id on file, but Fargo has no
- *       record for it" -- either way eligibility can't be verified, so
- *       the player is neither auto-included nor auto-excluded.
- *     - 'rating': the fresh effectiveRating if found, else NULL.
- *     - 'ceiling': the ceiling passed in, normalized to int|NULL.
+ *     - 'status': 'eligible', 'ineligible', or 'skip'. 'skip' covers "no
+ *       live data source for this authority," "no member_id on file," and
+ *       "member_id on file, but the authority has no record for it" --
+ *       either way eligibility can't be verified, so the player is
+ *       neither auto-included nor auto-excluded.
+ *     - 'rating': the fresh rating if found, else NULL.
+ *     - 'threshold': the threshold passed in, normalized to int|NULL.
  */
-function pool_tournament_fargo_eligibility($player, $ceiling) {
-  $ceiling = ($ceiling !== NULL && $ceiling !== '') ? (int) $ceiling : NULL;
+function pool_tournament_rating_eligibility($player, $rating_authority, $threshold) {
+  $threshold = ($threshold !== NULL && $threshold !== '') ? (int) $threshold : NULL;
+
+  if (!$rating_authority || $rating_authority->bundle() !== 'fargo') {
+    return array('status' => 'skip', 'rating' => NULL, 'threshold' => $threshold);
+  }
 
   module_load_include('inc', 'pool_tournament', 'includes/pool_tournament.fargo');
   $rating_raw = pool_tournament_fargo_current_rating($player);
@@ -113,16 +129,16 @@ function pool_tournament_fargo_eligibility($player, $ceiling) {
 
   $rating = ($rating_raw !== NULL) ? (int) $rating_raw : NULL;
 
-  if ($rating === NULL || $ceiling === NULL) {
-    // No member_id, Fargo has no record for it, or no ceiling configured --
-    // can't verify either way.
-    return array('status' => 'skip', 'rating' => $rating, 'ceiling' => $ceiling);
+  if ($rating === NULL || $threshold === NULL) {
+    // No member_id, Fargo has no record for it, or no threshold
+    // configured -- can't verify either way.
+    return array('status' => 'skip', 'rating' => $rating, 'threshold' => $threshold);
   }
 
   return array(
-    'status'  => ($rating <= $ceiling) ? 'eligible' : 'ineligible',
-    'rating'  => $rating,
-    'ceiling' => $ceiling,
+    'status'    => ($rating <= $threshold) ? 'eligible' : 'ineligible',
+    'rating'    => $rating,
+    'threshold' => $threshold,
   );
 }
 
@@ -143,27 +159,32 @@ function pool_tournament_fargo_eligibility($player, $ceiling) {
  *
  * @return array
  *   Counts for logging/testing: 'notified', 'ineligible', 'no_match', and
- *   'aborted' (TRUE if a down Fargo service cut the batch short -- see
- *   pool_tournament_fargo_eligibility()).
+ *   'aborted' (TRUE if a down rating service cut the batch short -- see
+ *   pool_tournament_rating_eligibility()).
  */
 function pool_tournament_notify_matching_players($node) {
   module_load_include('inc', 'pool_tournament', 'includes/pool_tournament.forms');
 
   $params = pool_tournament_tournament_node_params($node);
 
-  // The ceiling lives per-tournament (pool_tournament_tournament_extra),
-  // not on the tournament_type entity -- see pool_tournament_fargo_
+  // The threshold lives per-tournament (pool_tournament_tournament_extra),
+  // not on the tournament_type entity -- see pool_tournament_rating_
   // eligibility()'s docblock. Its mere presence is the gate for whether to
-  // even attempt a live Fargo check at all, since the node form only ever
-  // persists a non-NULL ceiling for a Fargo-limited tournament_type bundle
-  // (pool_tournament_tournament_fargo_ceiling_validate() clears it
-  // otherwise) -- no need to separately load/check the tournament_type.
-  $ceiling = db_select('pool_tournament_tournament_extra', 'e')
-    ->fields('e', array('fargo_rating_ceiling'))
+  // even attempt a live eligibility check at all: plain 'handicapped' sets
+  // a rating_authority but no threshold (nothing to exclude anyone
+  // against), only fargo_limit(_handicapped) sets both (pool_tournament_
+  // tournament_rating_validate() enforces this) -- no need to separately
+  // load/check the tournament_type here.
+  $extra = db_select('pool_tournament_tournament_extra', 'e')
+    ->fields('e', array('rating_authority_id', 'rating_threshold'))
     ->condition('nid', $node->nid)
     ->execute()
-    ->fetchField();
-  $has_ceiling = ($ceiling !== FALSE && $ceiling !== NULL);
+    ->fetchObject();
+  $threshold = $extra ? $extra->rating_threshold : NULL;
+  $has_threshold = ($threshold !== NULL && $threshold !== '');
+  $rating_authority = ($has_threshold && !empty($extra->rating_authority_id))
+    ? entity_load('rating_authority', $extra->rating_authority_id)
+    : NULL;
 
   $summary = array('notified' => 0, 'ineligible' => 0, 'no_match' => 0, 'aborted' => FALSE);
 
@@ -185,8 +206,8 @@ function pool_tournament_notify_matching_players($node) {
     }
 
     $rating = NULL;
-    if ($has_ceiling) {
-      $eligibility = pool_tournament_fargo_eligibility($player, $ceiling);
+    if ($has_threshold) {
+      $eligibility = pool_tournament_rating_eligibility($player, $rating_authority, $threshold);
       if ($eligibility === FALSE) {
         // Service down -- can't verify anyone else either. Stop rather
         // than silently treating the rest of the batch as ineligible.

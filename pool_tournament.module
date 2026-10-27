@@ -112,6 +112,21 @@ function pool_tournament_entity_info() {
     'module'           => 'pool_tournament',
   );
 
+  // ── Rating Authority ─────────────────────────────────────────────────────
+  $info['rating_authority'] = array(
+    'label'            => t('Rating Authority'),
+    'entity class'     => 'RatingAuthority',
+    'controller class' => 'EntityPlusController',
+    'base table'       => 'pool_tournament_rating_authority',
+    'fieldable'        => TRUE,
+    'entity keys'      => array('id' => 'rating_authority_id', 'bundle' => 'bundle', 'label' => 'label'),
+    'bundle keys'      => array('bundle' => 'bundle'),
+    'bundles'          => array(),
+    'load hook'        => 'rating_authority_records_load',
+    'access callback'  => 'pool_tournament_entity_access',
+    'module'           => 'pool_tournament',
+  );
+
   return $info;
 }
 
@@ -128,6 +143,7 @@ function pool_tournament_entity_info_alter(&$entity_info) {
     'tournament_type' => array('config_prefix' => 'tournament_type.bundle', 'admin_base' => 'admin/structure/tournament-type-bundle'),
     'venue'           => array('config_prefix' => 'venue.bundle',           'admin_base' => 'admin/structure/venue-bundle'),
     'sanctioning_body' => array('config_prefix' => 'sanctioning_body.bundle', 'admin_base' => 'admin/structure/sanctioning-body-bundle'),
+    'rating_authority' => array('config_prefix' => 'rating_authority.bundle', 'admin_base' => 'admin/structure/rating-authority-bundle'),
   );
 
   foreach ($definitions as $entity_type => $def) {
@@ -169,6 +185,7 @@ function pool_tournament_autoload_info() {
     'TournamentType' => 'entities/TournamentType.php',
     'Venue'          => 'entities/Venue.php',
     'SanctioningBody' => 'entities/SanctioningBody.php',
+    'RatingAuthority' => 'entities/RatingAuthority.php',
   );
 }
 
@@ -187,6 +204,7 @@ function pool_tournament_config_info() {
     'tournament_type.bundle' => array('name_key' => 'bundle', 'label_key' => 'label', 'group' => t('Pool Tournament')),
     'venue.bundle'           => array('name_key' => 'bundle', 'label_key' => 'label', 'group' => t('Pool Tournament')),
     'sanctioning_body.bundle' => array('name_key' => 'bundle', 'label_key' => 'label', 'group' => t('Pool Tournament')),
+    'rating_authority.bundle' => array('name_key' => 'bundle', 'label_key' => 'label', 'group' => t('Pool Tournament')),
   );
 }
 
@@ -398,6 +416,7 @@ function pool_tournament_menu() {
     'tournament_type' => array('path' => 'tournament-type', 'title' => 'Tournament Types', 'config' => 'tournament_type.bundle', 'id_key' => 'tournament_type_id'),
     'venue'           => array('path' => 'venue',           'title' => 'Venues',           'config' => 'venue.bundle',           'id_key' => 'venue_id'),
     'sanctioning_body' => array('path' => 'sanctioning-body', 'title' => 'Sanctioning Bodies', 'config' => 'sanctioning_body.bundle', 'id_key' => 'sanctioning_body_id'),
+    'rating_authority' => array('path' => 'rating-authority', 'title' => 'Rating Authorities', 'config' => 'rating_authority.bundle', 'id_key' => 'rating_authority_id'),
   );
 
   foreach ($ref_entities as $entity_type => $def) {
@@ -552,6 +571,7 @@ function pool_tournament_game_type_load($id)   { return entity_load('game_type',
 function pool_tournament_tournament_type_load($id) { return entity_load('tournament_type', $id); }
 function pool_tournament_venue_load($id)       { return entity_load('venue', $id); }
 function pool_tournament_sanctioning_body_load($id) { return entity_load('sanctioning_body', $id); }
+function pool_tournament_rating_authority_load($id) { return entity_load('rating_authority', $id); }
 
 /**
  * Menu title callback / generic label getter for our entity classes.
@@ -681,7 +701,7 @@ function pool_tournament_ref_entity_list_page($entity_type) {
   $path_map = array(
     'player_type' => 'player-type', 'game_type' => 'game-type',
     'tournament_type' => 'tournament-type', 'venue' => 'venue',
-    'sanctioning_body' => 'sanctioning-body',
+    'sanctioning_body' => 'sanctioning-body', 'rating_authority' => 'rating-authority',
   );
   $base = $path_map[$entity_type];
 
@@ -748,7 +768,7 @@ function pool_tournament_ref_entity_add_page($entity_type, $path) {
   $prefix_map = array(
     'player_type' => 'player_type.bundle', 'game_type' => 'game_type.bundle',
     'tournament_type' => 'tournament_type.bundle', 'venue' => 'venue.bundle',
-    'sanctioning_body' => 'sanctioning_body.bundle',
+    'sanctioning_body' => 'sanctioning_body.bundle', 'rating_authority' => 'rating_authority.bundle',
   );
   $bundles = _pool_tournament_bundle_list($prefix_map[$entity_type]);
   if (count($bundles) === 1) {
@@ -950,17 +970,18 @@ function pool_tournament_node_delete($node) {
 }
 
 /**
- * Upserts the tournament's team_size, fargo_rating_ceiling, and td_uid
- * into pool_tournament_tournament_extra.
+ * Upserts the tournament's team_size, rating_authority_id,
+ * rating_threshold, and td_uid into pool_tournament_tournament_extra.
  *
  * team_size is only meaningful when the tournament's player_type resolves to
  * bundle 'team' (see pool_tournament_tournament_team_size_validate()).
- * fargo_rating_ceiling is only meaningful when the tournament's
- * tournament_type resolves to bundle fargo_limit(_handicapped) (see
- * pool_tournament_tournament_fargo_ceiling_validate()) -- it's a decision
- * the venue makes fresh for each tournament, not a property of the
+ * rating_authority_id is only meaningful when the tournament's
+ * tournament_type resolves to bundle handicapped/fargo_limit(_handicapped),
+ * and rating_threshold only for fargo_limit(_handicapped) specifically (see
+ * pool_tournament_tournament_rating_validate()) -- both are decisions the
+ * venue makes fresh for each tournament, not properties of the
  * tournament_type entity itself. td_uid (Tournament Director) is a plain
- * Backdrop user reference, not conditional on anything else. All three are
+ * Backdrop user reference, not conditional on anything else. All four are
  * stored here rather than as Field API fields since they're single scalars
  * with no need for Field UI/Views integration.
  */
@@ -972,8 +993,11 @@ function _pool_tournament_save_tournament_extra($node) {
   if (property_exists($node, 'team_size')) {
     $fields['team_size'] = $node->team_size ?: NULL;
   }
-  if (property_exists($node, 'fargo_rating_ceiling')) {
-    $fields['fargo_rating_ceiling'] = $node->fargo_rating_ceiling ?: NULL;
+  if (property_exists($node, 'rating_authority_id')) {
+    $fields['rating_authority_id'] = $node->rating_authority_id ?: NULL;
+  }
+  if (property_exists($node, 'rating_threshold')) {
+    $fields['rating_threshold'] = $node->rating_threshold ?: NULL;
   }
   if (property_exists($node, 'td_uid')) {
     $fields['td_uid'] = $node->td_uid ?: NULL;

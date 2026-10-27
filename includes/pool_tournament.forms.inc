@@ -548,12 +548,13 @@ function pool_tournament_generic_entity_form($form, &$form_state, $entity_type, 
     );
   }
 
-  // Fargo rating ceiling is NOT a property of the tournament_type bundle/
-  // instance -- it's a decision the venue makes fresh for each tournament
-  // it creates (the same fargo_limit(_handicapped) type gets reused across
-  // many tournaments with different ceilings). It lives on the tournament
-  // node instead -- see pool_tournament_tournament_node_form_alter() and
-  // pool_tournament_tournament_fargo_ceiling_validate() in this file.
+  // Rating authority + threshold are NOT properties of the tournament_type
+  // bundle/instance -- they're a decision the venue makes fresh for each
+  // tournament it creates (the same tournament_type gets reused across
+  // many tournaments with different authorities/thresholds). They live on
+  // the tournament node instead -- see
+  // pool_tournament_tournament_node_form_alter() and
+  // pool_tournament_tournament_rating_validate() in this file.
 
   field_attach_form($entity_type, $entity, $form, $form_state);
 
@@ -610,6 +611,7 @@ function pool_tournament_generic_entity_form_submit($form, &$form_state) {
     'tournament_type' => 'tournament-type',
     'venue'           => 'venue',
     'sanctioning_body' => 'sanctioning-body',
+    'rating_authority' => 'rating-authority',
   );
   $base = isset($path_map[$entity_type]) ? $path_map[$entity_type] : $entity_type;
   $form_state['redirect'] = $base . '/' . $entity->id();
@@ -730,57 +732,121 @@ function pool_tournament_tournament_node_form_alter(&$form, &$form_state) {
 
   // Team size lives in pool_tournament_tournament_extra, not a Field API
   // field (see _pool_tournament_save_tournament_extra()) -- only meaningful
-  // when the selected player_type resolves to bundle 'team', enforced in
-  // pool_tournament_tournament_team_size_validate() below rather than with
-  // client-side #states, since the player_type select's options are entity
-  // IDs, not bundle names, so there's no static value to key #states off of.
+  // when the selected player_type resolves to bundle 'team'. AJAX-revealed:
+  // changing Player Type immediately shows/hides this field via a wrapper
+  // div Backdrop's #ajax replaces (server-side resolution of the selected
+  // ID's bundle, since the select's options are entity IDs, not bundle
+  // names -- #states can't key off a resolved bundle, only a raw value).
+  // Still validated server-side too (pool_tournament_tournament_team_size_
+  // validate()) -- JS-driven visibility is a UX nicety, not an access
+  // control boundary.
+  $selected_player_type_id = _pool_tournament_resolve_selected_id($form, $form_state, 'field_player_type_id');
+  $is_team = FALSE;
+  if (!empty($selected_player_type_id)) {
+    $player_type = entity_load('player_type', $selected_player_type_id);
+    $is_team = $player_type && $player_type->bundle() === 'team';
+  }
+  if (isset($form['field_player_type_id'][LANGUAGE_NONE][0]['value'])) {
+    $form['field_player_type_id'][LANGUAGE_NONE][0]['value']['#ajax'] = array(
+      'callback' => 'pool_tournament_tournament_player_type_ajax_callback',
+      'wrapper'  => 'team-size-wrapper',
+    );
+  }
   $default_team_size = NULL;
-  if (!empty($form['#node']->nid)) {
+  if (!empty($node->nid)) {
     $default_team_size = db_select('pool_tournament_tournament_extra', 'e')
       ->fields('e', array('team_size'))
-      ->condition('nid', $form['#node']->nid)
+      ->condition('nid', $node->nid)
       ->execute()
       ->fetchField();
   }
-  $form['team_size'] = array(
+  // Wrapped in a container (not plain #prefix/#suffix on the field itself)
+  // because #access => FALSE suppresses an element's #prefix/#suffix too --
+  // confirmed live: the wrapper div vanished from the rendered page
+  // entirely when team_size's #access was FALSE, breaking the AJAX
+  // wrapper target. The container's own #access is never set, so it (and
+  // its id) always renders; only the field inside is conditionally shown.
+  $form['team_size_wrapper'] = array(
+    '#type'       => 'container',
+    '#tree'       => FALSE,
+    '#attributes' => array('id' => 'team-size-wrapper'),
+    '#weight'     => isset($form['field_player_type_id']['#weight']) ? $form['field_player_type_id']['#weight'] + 1 : 0,
+  );
+  $form['team_size_wrapper']['team_size'] = array(
     '#type'          => 'number',
     '#title'         => t('Team size'),
-    '#description'   => t('Only used when Player Type is Team. Must be greater than 2.'),
+    '#description'   => t('Required team size. Must be greater than 2.'),
     '#default_value' => $default_team_size ?: '',
-    '#weight'        => isset($form['field_player_type_id']['#weight']) ? $form['field_player_type_id']['#weight'] + 1 : 0,
+    '#access'        => $is_team,
   );
   $form['#validate'][] = 'pool_tournament_tournament_team_size_validate';
 
-  // Fargo rating ceiling: also lives in pool_tournament_tournament_extra,
-  // not a Field API field or a property of the tournament_type entity --
-  // it's a decision the venue makes fresh for each tournament, since the
-  // same fargo_limit(_handicapped) tournament_type gets reused across many
-  // tournaments with different ceilings. Same #states limitation as
-  // team_size: the tournament_type select's options are entity IDs, not
-  // bundle names, so gating is done server-side in the validate handler.
-  $default_ceiling = NULL;
-  if (!empty($form['#node']->nid)) {
-    $default_ceiling = db_select('pool_tournament_tournament_extra', 'e')
-      ->fields('e', array('fargo_rating_ceiling'))
-      ->condition('nid', $form['#node']->nid)
-      ->execute()
-      ->fetchField();
+  // Rating authority + threshold: also live in pool_tournament_tournament_
+  // extra, not Field API fields or properties of the tournament_type
+  // entity -- a decision the venue makes fresh for each tournament, since
+  // the same tournament_type gets reused across many tournaments. Rating
+  // authority applies to handicapped/fargo_limit(_handicapped); the
+  // threshold only to fargo_limit(_handicapped) -- plain 'handicapped' has
+  // no ceiling, just a handicap computed from the chosen authority's
+  // ratings. AJAX-revealed the same way as team_size above.
+  $selected_tournament_type_id = _pool_tournament_resolve_selected_id($form, $form_state, 'field_tournament_type_id');
+  $rating_bundle = NULL;
+  if (!empty($selected_tournament_type_id)) {
+    $tournament_type = entity_load('tournament_type', $selected_tournament_type_id);
+    $rating_bundle = $tournament_type ? $tournament_type->bundle() : NULL;
   }
-  $form['fargo_rating_ceiling'] = array(
-    '#type'          => 'number',
-    '#title'         => t('Fargo rating ceiling'),
-    '#description'   => t('Only used when Tournament Type is a Fargo-limited format. Maximum eligible Fargo effectiveRating to register.'),
-    '#default_value' => ($default_ceiling !== FALSE && $default_ceiling !== NULL) ? $default_ceiling : '',
-    '#min'           => 0,
-    '#weight'        => isset($form['field_tournament_type_id']['#weight']) ? $form['field_tournament_type_id']['#weight'] + 1 : 0,
+  $needs_authority  = in_array($rating_bundle, array('handicapped', 'fargo_limit', 'fargo_limit_handicapped'));
+  $needs_threshold  = in_array($rating_bundle, array('fargo_limit', 'fargo_limit_handicapped'));
+
+  if (isset($form['field_tournament_type_id'][LANGUAGE_NONE][0]['value'])) {
+    $form['field_tournament_type_id'][LANGUAGE_NONE][0]['value']['#ajax'] = array(
+      'callback' => 'pool_tournament_tournament_type_ajax_callback',
+      'wrapper'  => 'rating-fields-wrapper',
+    );
+  }
+
+  $default_authority_id = NULL;
+  $default_threshold    = NULL;
+  if (!empty($node->nid)) {
+    $extra = db_select('pool_tournament_tournament_extra', 'e')
+      ->fields('e', array('rating_authority_id', 'rating_threshold'))
+      ->condition('nid', $node->nid)
+      ->execute()
+      ->fetchObject();
+    if ($extra) {
+      $default_authority_id = $extra->rating_authority_id;
+      $default_threshold    = $extra->rating_threshold;
+    }
+  }
+
+  $form['rating_fields_wrapper'] = array(
+    '#type'       => 'container',
+    '#tree'       => FALSE,
+    '#attributes' => array('id' => 'rating-fields-wrapper'),
+    '#weight'     => isset($form['field_tournament_type_id']['#weight']) ? $form['field_tournament_type_id']['#weight'] + 1 : 0,
   );
-  $form['#validate'][] = 'pool_tournament_tournament_fargo_ceiling_validate';
+  $form['rating_fields_wrapper']['rating_authority_id'] = array(
+    '#type'          => 'select',
+    '#title'         => t('Rating Authority'),
+    '#options'       => array('' => t('- Select -')) + _pool_tournament_entity_options('rating_authority'),
+    '#default_value' => ($default_authority_id !== FALSE && $default_authority_id !== NULL) ? $default_authority_id : '',
+    '#access'        => $needs_authority,
+  );
+  $form['rating_fields_wrapper']['rating_threshold'] = array(
+    '#type'          => 'number',
+    '#title'         => t('Rating threshold'),
+    '#description'   => t('Maximum eligible rating, in the chosen authority\'s own scale, to register.'),
+    '#default_value' => ($default_threshold !== FALSE && $default_threshold !== NULL) ? $default_threshold : '',
+    '#min'           => 0,
+    '#access'        => $needs_threshold,
+  );
+  $form['#validate'][] = 'pool_tournament_tournament_rating_validate';
 
   // Tournament Director: also lives in pool_tournament_tournament_extra,
   // not a Field API field -- a Backdrop user account (uid), not
-  // necessarily a player entity. Unlike team_size/fargo_rating_ceiling,
-  // not conditional on any other field's value, so no validate handler
-  // is needed -- any active user can be assigned, or none yet.
+  // necessarily a player entity. Unlike team_size/rating_authority_id, not
+  // conditional on any other field's value, so no validate handler is
+  // needed -- any active user can be assigned, or none yet.
   $default_td_uid = NULL;
   if (!empty($form['#node']->nid)) {
     $default_td_uid = db_select('pool_tournament_tournament_extra', 'e')
@@ -831,36 +897,82 @@ function pool_tournament_tournament_team_size_validate($form, &$form_state) {
 }
 
 /**
- * Validate handler for the tournament node form's fargo_rating_ceiling
- * field.
- *
- * Requires a value when the selected tournament_type's bundle is
- * fargo_limit or fargo_limit_handicapped; clears any submitted value
- * otherwise so a stale ceiling left over from a previous edit (or from
- * switching away from a Fargo-limited type) doesn't get persisted.
+ * Resolves the effective selected ID for a tournament-node entity-
+ * reference select (tournament_type, player_type, etc.) during form
+ * build/rebuild -- the submitted value if this is an AJAX rebuild (the
+ * user just changed the select but hasn't fully submitted the form yet),
+ * falling back to the field's own #default_value on initial page load.
  */
-function pool_tournament_tournament_fargo_ceiling_validate($form, &$form_state) {
+function _pool_tournament_resolve_selected_id($form, $form_state, $field_name) {
+  if (isset($form_state['values'][$field_name][LANGUAGE_NONE][0]['value'])) {
+    return $form_state['values'][$field_name][LANGUAGE_NONE][0]['value'];
+  }
+  return isset($form[$field_name][LANGUAGE_NONE][0]['value']['#default_value'])
+    ? $form[$field_name][LANGUAGE_NONE][0]['value']['#default_value']
+    : NULL;
+}
+
+/**
+ * #ajax callback for field_player_type_id -- returns the rebuilt
+ * team-size wrapper (pool_tournament_tournament_node_form_alter() already
+ * recomputed its #access during the form rebuild #ajax triggers).
+ */
+function pool_tournament_tournament_player_type_ajax_callback($form, &$form_state) {
+  return $form['team_size_wrapper'];
+}
+
+/**
+ * #ajax callback for field_tournament_type_id -- returns the rebuilt
+ * rating-fields wrapper.
+ */
+function pool_tournament_tournament_type_ajax_callback($form, &$form_state) {
+  return $form['rating_fields_wrapper'];
+}
+
+/**
+ * Validate handler for the tournament node form's rating_authority_id/
+ * rating_threshold fields.
+ *
+ * Requires a rating authority when the selected tournament_type's bundle
+ * is handicapped, fargo_limit, or fargo_limit_handicapped; additionally
+ * requires a threshold for fargo_limit(_handicapped) specifically (plain
+ * 'handicapped' has no ceiling). Clears whichever of the two doesn't
+ * apply so a stale value left over from a previous edit (or from
+ * switching away from a rating-authority-using type) doesn't get
+ * persisted.
+ */
+function pool_tournament_tournament_rating_validate($form, &$form_state) {
   $tournament_type_id = isset($form_state['values']['field_tournament_type_id'][LANGUAGE_NONE][0]['value'])
     ? $form_state['values']['field_tournament_type_id'][LANGUAGE_NONE][0]['value']
     : NULL;
 
-  $is_fargo_limited = FALSE;
+  $bundle = NULL;
   if (!empty($tournament_type_id)) {
     $tournament_type = entity_load('tournament_type', $tournament_type_id);
-    if ($tournament_type && in_array($tournament_type->bundle(), array('fargo_limit', 'fargo_limit_handicapped'))) {
-      $is_fargo_limited = TRUE;
-    }
+    $bundle = $tournament_type ? $tournament_type->bundle() : NULL;
   }
 
-  if ($is_fargo_limited) {
-    $ceiling = isset($form_state['values']['fargo_rating_ceiling']) && $form_state['values']['fargo_rating_ceiling'] !== ''
-      ? (int) $form_state['values']['fargo_rating_ceiling'] : NULL;
-    if ($ceiling === NULL || $ceiling <= 0) {
-      form_set_error('fargo_rating_ceiling', t('A Fargo rating ceiling is required for a Fargo-limited tournament type.'));
+  $needs_authority = in_array($bundle, array('handicapped', 'fargo_limit', 'fargo_limit_handicapped'));
+  $needs_threshold = in_array($bundle, array('fargo_limit', 'fargo_limit_handicapped'));
+
+  if ($needs_authority) {
+    if (empty($form_state['values']['rating_authority_id'])) {
+      form_set_error('rating_authority_id', t('A rating authority is required for a handicapped tournament type.'));
     }
   }
   else {
-    $form_state['values']['fargo_rating_ceiling'] = NULL;
+    $form_state['values']['rating_authority_id'] = NULL;
+  }
+
+  if ($needs_threshold) {
+    $threshold = isset($form_state['values']['rating_threshold']) && $form_state['values']['rating_threshold'] !== ''
+      ? (int) $form_state['values']['rating_threshold'] : NULL;
+    if ($threshold === NULL || $threshold <= 0) {
+      form_set_error('rating_threshold', t('A rating threshold is required for a rating-limited tournament type.'));
+    }
+  }
+  else {
+    $form_state['values']['rating_threshold'] = NULL;
   }
 }
 

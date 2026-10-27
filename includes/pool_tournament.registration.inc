@@ -10,7 +10,7 @@
  * snapshot is captured once and never updated afterward even if the
  * player's live rating later changes -- it's a historical record (e.g. for
  * auditing a fargo_limit tournament's eligibility after the fact), not a
- * live value. Use pool_tournament_fargo_eligibility() for live checks.
+ * live value. Use pool_tournament_rating_eligibility() for live checks.
  */
 
 /**

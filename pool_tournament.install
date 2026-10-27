@@ -105,22 +105,46 @@ function pool_tournament_schema() {
     'indexes' => array('bundle' => array('bundle')),
   );
 
+  // Rating/handicapping system (Fargo Rate, APA Equalizer, etc.) --
+  // deliberately separate from sanctioning_body: strongly associated in
+  // practice (BCA/Fargo, APA/Equalizer) but not necessarily linked (BCA
+  // tournaments have used different rating systems in the past). Bundle
+  // drives behavior (e.g. only 'fargo' has a live API lookup wired up).
+  $schema['pool_tournament_rating_authority'] = array(
+    'description' => 'Stores rating_authority entities (Fargo Rate, APA Equalizer, etc).',
+    'fields' => array(
+      'rating_authority_id' => array('type' => 'serial', 'unsigned' => TRUE, 'not null' => TRUE),
+      'bundle'      => array('type' => 'varchar', 'length' => 128, 'not null' => TRUE, 'default' => ''),
+      'label'       => array('type' => 'varchar', 'length' => 255, 'not null' => TRUE, 'default' => ''),
+      'description' => array('type' => 'text', 'not null' => FALSE),
+      'created'     => array('type' => 'int', 'not null' => TRUE, 'default' => 0),
+    ),
+    'primary key' => array('rating_authority_id'),
+    'indexes' => array('bundle' => array('bundle')),
+  );
+
   // Per-tournament properties that don't fit Field API's flat storage --
   // one row per tournament node, real FK to node.nid. team_size only applies
   // when the tournament's player_type resolves to bundle 'team' (see
-  // pool_tournament_tournament_team_size_validate()). fargo_rating_ceiling
-  // is a per-tournament decision the venue makes at creation time (NOT a
-  // property of the tournament_type bundle/instance -- the same
-  // fargo_limit(_handicapped) type gets reused across many tournaments,
-  // each free to set its own ceiling), only meaningful when the tournament's
-  // tournament_type resolves to bundle fargo_limit or fargo_limit_handicapped
-  // (see pool_tournament_tournament_fargo_ceiling_validate()).
+  // pool_tournament_tournament_team_size_validate()). rating_authority_id +
+  // rating_threshold are a per-tournament decision the venue makes at
+  // creation time (NOT a property of the tournament_type bundle/instance --
+  // the same handicapped/fargo_limit(_handicapped) type gets reused across
+  // many tournaments, each free to pick its own rating authority and
+  // threshold), only meaningful when the tournament's tournament_type
+  // resolves to bundle handicapped, fargo_limit, or fargo_limit_handicapped
+  // (see pool_tournament_tournament_rating_validate()). rating_threshold is
+  // stored as a string, not an int, so a future categorical rating
+  // authority (a letter tier, not a number) doesn't need a schema change --
+  // today's authorities (Fargo, Equalizer) are both numeric, but nothing
+  // here assumes that permanently.
   $schema['pool_tournament_tournament_extra'] = array(
     'description' => 'Extra per-tournament properties keyed by node ID.',
     'fields' => array(
       'nid'       => array('type' => 'int', 'unsigned' => TRUE, 'not null' => TRUE, 'description' => 'Tournament node ID.'),
       'team_size' => array('type' => 'int', 'size' => 'tiny', 'unsigned' => TRUE, 'not null' => FALSE, 'default' => NULL, 'description' => 'Required team size; only meaningful when player_type bundle is team.'),
-      'fargo_rating_ceiling' => array('type' => 'int', 'not null' => FALSE, 'default' => NULL, 'description' => 'Maximum eligible Fargo effectiveRating; only meaningful when tournament_type bundle is fargo_limit(_handicapped).'),
+      'rating_authority_id' => array('type' => 'int', 'unsigned' => TRUE, 'not null' => FALSE, 'default' => NULL, 'description' => 'FK to pool_tournament_rating_authority; only meaningful when tournament_type bundle is handicapped/fargo_limit(_handicapped).'),
+      'rating_threshold' => array('type' => 'varchar', 'length' => 16, 'not null' => FALSE, 'default' => NULL, 'description' => 'Maximum eligible rating in the chosen authority\'s own scale; only meaningful when tournament_type bundle is fargo_limit(_handicapped) (not plain handicapped, which has no ceiling).'),
       'td_uid' => array('type' => 'int', 'unsigned' => TRUE, 'not null' => FALSE, 'default' => NULL, 'description' => 'Tournament Director -- a Backdrop user account (uid), not necessarily a player entity.'),
       'in_play' => array('type' => 'int', 'size' => 'tiny', 'unsigned' => TRUE, 'not null' => TRUE, 'default' => 0, 'description' => 'Boolean. Once set by the TD, self-service registration/withdrawal is blocked -- only the TD/an admin may still modify the roster.'),
     ),
@@ -134,7 +158,7 @@ function pool_tournament_schema() {
   // updated afterward even if the player's live rating later changes --
   // it's a historical record (useful for e.g. auditing a fargo_limit
   // tournament's eligibility after the fact), not a live value. Use
-  // pool_tournament_fargo_eligibility() for live eligibility checks.
+  // pool_tournament_rating_eligibility() for live eligibility checks.
   $schema['pool_tournament_registration'] = array(
     'description' => 'Player registrations for a tournament, with a point-in-time Fargo rating snapshot.',
     'fields' => array(
@@ -707,6 +731,92 @@ function pool_tournament_update_1013() {
     $type->settings['comment_enabled'] = TRUE;
     $type->settings['comment_default'] = COMMENT_NODE_OPEN;
     node_type_save($type);
+  }
+}
+
+/**
+ * Adds the rating_authority entity type (table, 'fargo'/'equalizer'
+ * bundles, seeded instances) -- deliberately separate from
+ * sanctioning_body, see the schema comment in pool_tournament_schema().
+ */
+function pool_tournament_update_1014() {
+  if (!db_table_exists('pool_tournament_rating_authority')) {
+    $schema = pool_tournament_schema();
+    db_create_table('pool_tournament_rating_authority', $schema['pool_tournament_rating_authority']);
+  }
+
+  $bundles = array(
+    'fargo'    => 'Fargo Rate',
+    'equalizer' => 'APA Equalizer',
+  );
+  foreach ($bundles as $bundle => $bundle_label) {
+    if (!config_get('rating_authority.bundle.' . $bundle)) {
+      config('rating_authority.bundle.' . $bundle)
+        ->set('_config_name', 'rating_authority.bundle.' . $bundle)
+        ->set('bundle', $bundle)
+        ->set('label', $bundle_label)
+        ->save();
+      field_attach_create_bundle('rating_authority', $bundle);
+    }
+  }
+
+  $instances = array(
+    'fargo' => array(
+      'label'       => 'Fargo Rate',
+      'description' => 'Mathematical/universal rating, 0-1000+ scale, modeled on chess Elo. The only rating authority with a live API lookup wired up (see pool_tournament.fargo.inc).',
+    ),
+    'equalizer' => array(
+      'label'       => 'APA Equalizer',
+      'description' => 'APA\'s proprietary innings-based handicap system, SL tiers 1-9. No API/data source integration exists for this yet -- eligibility checks against it always resolve to \'skip\'.',
+    ),
+  );
+  $existing = db_select('pool_tournament_rating_authority', 'r')
+    ->fields('r', array('bundle'))
+    ->execute()->fetchCol();
+  foreach ($instances as $bundle => $data) {
+    if (in_array($bundle, $existing)) {
+      continue;
+    }
+    db_insert('pool_tournament_rating_authority')
+      ->fields(array(
+        'bundle'      => $bundle,
+        'label'       => $data['label'],
+        'description' => $data['description'],
+        'created'     => REQUEST_TIME,
+      ))
+      ->execute();
+  }
+}
+
+/**
+ * Replaces tournament_extra's Fargo-specific fargo_rating_ceiling column
+ * with authority-agnostic rating_authority_id + rating_threshold (see the
+ * schema comment in pool_tournament_schema() for why). No data migration
+ * needed -- fargo_rating_ceiling was never populated with real data on
+ * this site (confirmed: zero rows in pool_tournament_tournament_extra at
+ * the time of this update).
+ */
+function pool_tournament_update_1015() {
+  if (db_field_exists('pool_tournament_tournament_extra', 'fargo_rating_ceiling')) {
+    db_drop_field('pool_tournament_tournament_extra', 'fargo_rating_ceiling');
+  }
+  if (!db_field_exists('pool_tournament_tournament_extra', 'rating_authority_id')) {
+    db_add_field('pool_tournament_tournament_extra', 'rating_authority_id', array(
+      'type'        => 'int',
+      'unsigned'    => TRUE,
+      'not null'    => FALSE,
+      'default'     => NULL,
+      'description' => 'FK to pool_tournament_rating_authority; only meaningful when tournament_type bundle is handicapped/fargo_limit(_handicapped).',
+    ));
+  }
+  if (!db_field_exists('pool_tournament_tournament_extra', 'rating_threshold')) {
+    db_add_field('pool_tournament_tournament_extra', 'rating_threshold', array(
+      'type'        => 'varchar',
+      'length'      => 16,
+      'not null'    => FALSE,
+      'default'     => NULL,
+      'description' => 'Maximum eligible rating in the chosen authority\'s own scale; only meaningful when tournament_type bundle is fargo_limit(_handicapped).',
+    ));
   }
 }
 
