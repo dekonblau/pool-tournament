@@ -14,6 +14,7 @@ class Player extends Entity {
   public $fargo_rating;
   public $robustness;
   public $location;
+  public $gender;
   public $created;
   public $status;
 

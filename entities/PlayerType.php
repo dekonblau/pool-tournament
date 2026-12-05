@@ -9,7 +9,8 @@ class PlayerType extends Entity {
   public $bundle;
   public $label;
   public $description;
-  public $players_per_side;
+  public $min_players;
+  public $max_players;
   public $created;
 
   public function __construct(array $values = array(), $entity_type = 'player_type') {
@@ -17,8 +18,11 @@ class PlayerType extends Entity {
     if (empty($this->created)) {
       $this->created = REQUEST_TIME;
     }
-    if (!isset($this->players_per_side)) {
-      $this->players_per_side = 1;
+    if (!isset($this->min_players)) {
+      $this->min_players = 1;
+    }
+    if (!isset($this->max_players)) {
+      $this->max_players = 1;
     }
   }
 

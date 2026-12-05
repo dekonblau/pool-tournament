@@ -62,8 +62,9 @@ function pool_tournament_preferences_match(array $prefs, array $params) {
 function pool_tournament_tournament_node_params($node) {
   $params = array();
   foreach (_pool_tournament_preference_field_map() as $ptype => $field_name) {
-    $value = isset($node->{$field_name}[LANGUAGE_NONE][0]['value'])
-      ? $node->{$field_name}[LANGUAGE_NONE][0]['value']
+    $column = _pool_tournament_preference_field_column($field_name);
+    $value = isset($node->{$field_name}[LANGUAGE_NONE][0][$column])
+      ? $node->{$field_name}[LANGUAGE_NONE][0][$column]
       : NULL;
     $params[$ptype] = ($value !== NULL && $value !== '') ? (int) $value : NULL;
   }
@@ -75,10 +76,11 @@ function pool_tournament_tournament_node_params($node) {
  * via a fresh live lookup (never the player's stored rating -- it could
  * be stale).
  *
- * Only the 'fargo' rating_authority bundle has a live data source wired
- * up (see pool_tournament.fargo.inc) -- any other authority (e.g. APA
- * Equalizer) has nowhere to look up a live rating from, so eligibility
- * against it can never be verified and always resolves to 'skip'.
+ * Only a rating_authority term with field_has_live_lookup set (today:
+ * Fargo Rate -- see pool_tournament.fargo.inc) has a live data source
+ * wired up -- any other authority (e.g. APA Equalizer) has nowhere to
+ * look up a live rating from, so eligibility against it can never be
+ * verified and always resolves to 'skip'.
  *
  * The threshold is a per-tournament value (see pool_tournament_tournament_
  * extra and pool_tournament_tournament_rating_validate() -- it's a
@@ -91,8 +93,8 @@ function pool_tournament_tournament_node_params($node) {
  * @param object $player
  *   A player entity.
  * @param object|NULL $rating_authority
- *   The tournament's chosen rating_authority entity, or NULL if none is
- *   set.
+ *   The tournament's chosen rating_authority taxonomy term, or NULL if
+ *   none is set.
  * @param string|int|NULL $threshold
  *   The tournament's rating threshold in that authority's scale, or NULL
  *   if none is set (e.g. the tournament is plain 'handicapped', which has
@@ -115,7 +117,7 @@ function pool_tournament_tournament_node_params($node) {
 function pool_tournament_rating_eligibility($player, $rating_authority, $threshold) {
   $threshold = ($threshold !== NULL && $threshold !== '') ? (int) $threshold : NULL;
 
-  if (!$rating_authority || $rating_authority->bundle() !== 'fargo') {
+  if (!$rating_authority || empty($rating_authority->field_has_live_lookup[LANGUAGE_NONE][0]['value'])) {
     return array('status' => 'skip', 'rating' => NULL, 'threshold' => $threshold);
   }
 
@@ -140,6 +142,85 @@ function pool_tournament_rating_eligibility($player, $rating_authority, $thresho
     'rating'    => $rating,
     'threshold' => $threshold,
   );
+}
+
+/**
+ * Ad-hoc tournament search: every published, upcoming/open tournament node
+ * matching a preference map -- unlike pool_tournament_tournaments_page(),
+ * which filters by a logged-in player's *saved* preferences, this takes
+ * the preference map directly, so it works for a search the player is
+ * free to tweak without touching what's actually saved (see
+ * pool_tournament_find_tournaments_form() in pool_tournament.forms.inc).
+ *
+ * @param array $prefs
+ *   Same shape as _pool_tournament_player_preferences_load() -- preference_
+ *   type => array of preferred entity IDs.
+ *
+ * @return object[]
+ *   Matching tournament nodes (loaded, with Field API values attached),
+ *   keyed by nid, ordered by tournament date ascending.
+ */
+function _pool_tournament_find_matching_tournaments(array $prefs) {
+  $query = db_select('node', 'n')
+    ->fields('n', array('nid'))
+    ->condition('n.type', 'tournament')
+    ->condition('n.status', 1);
+
+  // Upcoming/open only -- this ad-hoc search is explicitly scoped that
+  // way (not past/completed tournaments), unlike the plain /tournaments
+  // listing, which doesn't filter by date at all.
+  $open_alias = $query->leftJoin('field_data_field_registration_open', 'ro',
+    "%alias.entity_id = n.nid AND %alias.entity_type = 'node' AND %alias.deleted = 0");
+  $query->condition($open_alias . '.field_registration_open_value', 1);
+  $date_alias = $query->leftJoin('field_data_field_tournament_date', 'td',
+    "%alias.entity_id = n.nid AND %alias.entity_type = 'node' AND %alias.deleted = 0");
+  $query->condition($date_alias . '.field_tournament_date_value', REQUEST_TIME, '>=');
+
+  _pool_tournament_apply_preference_filter($query, $prefs);
+
+  $nids = $query->orderBy($date_alias . '.field_tournament_date_value', 'ASC')
+    ->execute()
+    ->fetchCol();
+
+  return $nids ? node_load_multiple($nids) : array();
+}
+
+/**
+ * Ad-hoc player search: every player whose saved preferences match a
+ * hypothetical (not-yet-created) tournament's parameters -- the reverse
+ * direction from _pool_tournament_find_matching_tournaments(), for a TD/TA
+ * deciding what parameters would draw the most players before actually
+ * creating a tournament (see pool_tournament_find_players_form() in
+ * pool_tournament.forms.inc).
+ *
+ * @param array $params
+ *   Same shape pool_tournament_tournament_node_params() produces --
+ *   preference_type => a single entity ID, or NULL/absent if that
+ *   dimension isn't specified for this hypothetical.
+ *
+ * @return object[]
+ *   Matching player entities, keyed by player_id.
+ */
+function _pool_tournament_find_matching_players(array $params) {
+  module_load_include('inc', 'pool_tournament', 'includes/pool_tournament.forms');
+
+  $matches = array();
+  $player_ids = db_select('pool_tournament_player', 'p')
+    ->fields('p', array('player_id'))
+    ->execute()
+    ->fetchCol();
+
+  foreach ($player_ids as $player_id) {
+    $prefs = _pool_tournament_player_preferences_load($player_id);
+    if (pool_tournament_preferences_match($prefs, $params)) {
+      $player = pool_tournament_player_load($player_id);
+      if ($player) {
+        $matches[$player_id] = $player;
+      }
+    }
+  }
+
+  return $matches;
 }
 
 /**
@@ -183,7 +264,7 @@ function pool_tournament_notify_matching_players($node) {
   $threshold = $extra ? $extra->rating_threshold : NULL;
   $has_threshold = ($threshold !== NULL && $threshold !== '');
   $rating_authority = ($has_threshold && !empty($extra->rating_authority_id))
-    ? entity_load('rating_authority', $extra->rating_authority_id)
+    ? taxonomy_term_load($extra->rating_authority_id)
     : NULL;
 
   $summary = array('notified' => 0, 'ineligible' => 0, 'no_match' => 0, 'aborted' => FALSE);

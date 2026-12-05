@@ -3,7 +3,27 @@
  * @file
  * Pool Tournament module.
  *
- * Custom entities: player, player_type, game_type, tournament_type, venue.
+ * Custom entities: player, player_type. Both have genuine structured,
+ * multi-column per-row data worth a real table.
+ *
+ * Taxonomy vocabularies: game_type, sanctioning_body, rating_authority --
+ * none of their bundles ever carried data beyond a label (plus, in the
+ * sanctioning_body/rating_authority case, one attached term field), so a
+ * vocabulary's native term/bundle machinery already covered everything a
+ * custom entity would have (converted 2026-12-04; see
+ * _pool_tournament_create_game_type_vocabulary()/
+ * _create_sanctioning_body_vocabulary()/_create_rating_authority_vocabulary()
+ * in pool_tournament.install). game_type additionally uses real hierarchy
+ * (8-Ball -> Bank, Last Pocket); the other two are flat.
+ *
+ * venue is a node content type (converted 2026-12-04) -- real per-instance
+ * data (address/city/state/zip/phone/num_tables), same as tournament.
+ *
+ * tournament_type was removed entirely 2026-12-04 -- its 4 bundles were two
+ * independent booleans ("has a rating cap", "is handicapped") flattened
+ * into 4 combinations; those are now direct checkboxes on the tournament
+ * form, see pool_tournament_tournament_node_form_alter().
+ *
  * Tournament content type (node) with bracket manager sync.
  * Fargo Rate API integration.
  */
@@ -52,81 +72,6 @@ function pool_tournament_entity_info() {
     'module'           => 'pool_tournament',
   );
 
-  // ── Game Type ─────────────────────────────────────────────────────────────
-  $info['game_type'] = array(
-    'label'            => t('Game Type'),
-    'entity class'     => 'GameType',
-    'controller class' => 'EntityPlusController',
-    'base table'       => 'pool_tournament_game_type',
-    'fieldable'        => TRUE,
-    'entity keys'      => array('id' => 'game_type_id', 'bundle' => 'bundle', 'label' => 'label'),
-    'bundle keys'      => array('bundle' => 'bundle'),
-    'bundles'          => array(),
-    'load hook'        => 'game_type_records_load',
-    'access callback'  => 'pool_tournament_entity_access',
-    'module'           => 'pool_tournament',
-  );
-
-  // ── Tournament Type ───────────────────────────────────────────────────────
-  $info['tournament_type'] = array(
-    'label'            => t('Tournament Type'),
-    'entity class'     => 'TournamentType',
-    'controller class' => 'EntityPlusController',
-    'base table'       => 'pool_tournament_tournament_type',
-    'fieldable'        => TRUE,
-    'entity keys'      => array('id' => 'tournament_type_id', 'bundle' => 'bundle', 'label' => 'label'),
-    'bundle keys'      => array('bundle' => 'bundle'),
-    'bundles'          => array(),
-    'load hook'        => 'tournament_type_records_load',
-    'access callback'  => 'pool_tournament_entity_access',
-    'module'           => 'pool_tournament',
-  );
-
-  // ── Venue ─────────────────────────────────────────────────────────────────
-  $info['venue'] = array(
-    'label'            => t('Venue'),
-    'entity class'     => 'Venue',
-    'controller class' => 'EntityPlusController',
-    'base table'       => 'pool_tournament_venue',
-    'fieldable'        => TRUE,
-    'entity keys'      => array('id' => 'venue_id', 'bundle' => 'bundle', 'label' => 'label'),
-    'bundle keys'      => array('bundle' => 'bundle'),
-    'bundles'          => array(),
-    'load hook'        => 'venue_records_load',
-    'access callback'  => 'pool_tournament_entity_access',
-    'module'           => 'pool_tournament',
-  );
-
-  // ── Sanctioning Body ─────────────────────────────────────────────────────
-  $info['sanctioning_body'] = array(
-    'label'            => t('Sanctioning Body'),
-    'entity class'     => 'SanctioningBody',
-    'controller class' => 'EntityPlusController',
-    'base table'       => 'pool_tournament_sanctioning_body',
-    'fieldable'        => TRUE,
-    'entity keys'      => array('id' => 'sanctioning_body_id', 'bundle' => 'bundle', 'label' => 'label'),
-    'bundle keys'      => array('bundle' => 'bundle'),
-    'bundles'          => array(),
-    'load hook'        => 'sanctioning_body_records_load',
-    'access callback'  => 'pool_tournament_entity_access',
-    'module'           => 'pool_tournament',
-  );
-
-  // ── Rating Authority ─────────────────────────────────────────────────────
-  $info['rating_authority'] = array(
-    'label'            => t('Rating Authority'),
-    'entity class'     => 'RatingAuthority',
-    'controller class' => 'EntityPlusController',
-    'base table'       => 'pool_tournament_rating_authority',
-    'fieldable'        => TRUE,
-    'entity keys'      => array('id' => 'rating_authority_id', 'bundle' => 'bundle', 'label' => 'label'),
-    'bundle keys'      => array('bundle' => 'bundle'),
-    'bundles'          => array(),
-    'load hook'        => 'rating_authority_records_load',
-    'access callback'  => 'pool_tournament_entity_access',
-    'module'           => 'pool_tournament',
-  );
-
   return $info;
 }
 
@@ -137,13 +82,8 @@ function pool_tournament_entity_info() {
  */
 function pool_tournament_entity_info_alter(&$entity_info) {
   $definitions = array(
-    'player'          => array('config_prefix' => 'player.bundle',          'admin_base' => 'admin/structure/player-bundle'),
-    'player_type'     => array('config_prefix' => 'player_type.bundle',     'admin_base' => 'admin/structure/player-type-bundle'),
-    'game_type'       => array('config_prefix' => 'game_type.bundle',       'admin_base' => 'admin/structure/game-type-bundle'),
-    'tournament_type' => array('config_prefix' => 'tournament_type.bundle', 'admin_base' => 'admin/structure/tournament-type-bundle'),
-    'venue'           => array('config_prefix' => 'venue.bundle',           'admin_base' => 'admin/structure/venue-bundle'),
-    'sanctioning_body' => array('config_prefix' => 'sanctioning_body.bundle', 'admin_base' => 'admin/structure/sanctioning-body-bundle'),
-    'rating_authority' => array('config_prefix' => 'rating_authority.bundle', 'admin_base' => 'admin/structure/rating-authority-bundle'),
+    'player'      => array('config_prefix' => 'player.bundle',      'admin_base' => 'admin/structure/player-bundle'),
+    'player_type' => array('config_prefix' => 'player_type.bundle', 'admin_base' => 'admin/structure/player-type-bundle'),
   );
 
   foreach ($definitions as $entity_type => $def) {
@@ -179,13 +119,8 @@ function pool_tournament_entity_info_alter(&$entity_info) {
  */
 function pool_tournament_autoload_info() {
   return array(
-    'Player'         => 'entities/Player.php',
-    'PlayerType'     => 'entities/PlayerType.php',
-    'GameType'       => 'entities/GameType.php',
-    'TournamentType' => 'entities/TournamentType.php',
-    'Venue'          => 'entities/Venue.php',
-    'SanctioningBody' => 'entities/SanctioningBody.php',
-    'RatingAuthority' => 'entities/RatingAuthority.php',
+    'Player'     => 'entities/Player.php',
+    'PlayerType' => 'entities/PlayerType.php',
   );
 }
 
@@ -198,13 +133,8 @@ function pool_tournament_config_info() {
       'label'  => t('Pool Tournament settings'),
       'group'  => t('Pool Tournament'),
     ),
-    'player.bundle'          => array('name_key' => 'bundle', 'label_key' => 'label', 'group' => t('Pool Tournament')),
-    'player_type.bundle'     => array('name_key' => 'bundle', 'label_key' => 'label', 'group' => t('Pool Tournament')),
-    'game_type.bundle'       => array('name_key' => 'bundle', 'label_key' => 'label', 'group' => t('Pool Tournament')),
-    'tournament_type.bundle' => array('name_key' => 'bundle', 'label_key' => 'label', 'group' => t('Pool Tournament')),
-    'venue.bundle'           => array('name_key' => 'bundle', 'label_key' => 'label', 'group' => t('Pool Tournament')),
-    'sanctioning_body.bundle' => array('name_key' => 'bundle', 'label_key' => 'label', 'group' => t('Pool Tournament')),
-    'rating_authority.bundle' => array('name_key' => 'bundle', 'label_key' => 'label', 'group' => t('Pool Tournament')),
+    'player.bundle'      => array('name_key' => 'bundle', 'label_key' => 'label', 'group' => t('Pool Tournament')),
+    'player_type.bundle' => array('name_key' => 'bundle', 'label_key' => 'label', 'group' => t('Pool Tournament')),
   );
 }
 
@@ -235,7 +165,7 @@ function pool_tournament_permission() {
     ),
     'manage pool entities' => array(
       'title'       => t('Manage pool reference entities'),
-      'description' => t('Create and edit game types, player types, tournament types, and venues.'),
+      'description' => t('Create and edit player types.'),
     ),
   );
 }
@@ -274,13 +204,15 @@ function pool_tournament_menu() {
   $items = array();
 
   // ── Top-level Tournaments navigation ──────────────────────────────────────
+  // No inline 'menu_name'/'type' shortcut here -- its Main menu presence
+  // (and everything else's) is built explicitly by
+  // _pool_tournament_create_navigation_menu() in pool_tournament.install,
+  // the one place that owns the whole structure, so there's no duplicate/
+  // competing auto-shadow copy of this link.
   $items['tournaments'] = array(
     'title'            => 'Tournaments',
     'page callback'    => 'pool_tournament_tournaments_page',
     'access arguments' => array('access content'),
-    'type'             => MENU_NORMAL_ITEM,
-    'menu_name'        => 'main-menu',
-    'weight'           => 10,
   );
 
   // ── Module settings ────────────────────────────────────────────────────────
@@ -355,15 +287,35 @@ function pool_tournament_menu() {
     'type'             => MENU_LOCAL_TASK,
     'file'             => 'includes/pool_tournament.forms.inc',
   );
-  $items['player/%pool_tournament_player/preferences'] = array(
-    'title'            => 'Tournament preferences',
+  $items['player/%pool_tournament_player/find-tournaments'] = array(
+    'title'            => 'Find tournaments',
     'page callback'    => 'backdrop_get_form',
-    'page arguments'   => array('pool_tournament_player_preferences_form', 1),
+    'page arguments'   => array('pool_tournament_find_tournaments_form', 1),
     'access callback'  => 'pool_tournament_player_preferences_access',
     'access arguments' => array(1),
     'type'             => MENU_LOCAL_TASK,
     'file'             => 'includes/pool_tournament.forms.inc',
   );
+
+  // ── Ad-hoc preference search (TD/TA side) ───────────────────────────────
+  $items['find-players'] = array(
+    'title'            => 'Find Players',
+    'page callback'    => 'backdrop_get_form',
+    'page arguments'   => array('pool_tournament_find_players_form'),
+    'access callback'  => 'pool_tournament_td_or_admin_access',
+    'file'             => 'includes/pool_tournament.forms.inc',
+  );
+
+  // ── "My Player" self-service shortcuts ──────────────────────────────────
+  // So a logged-in player can reach their own player page/tools without
+  // needing to know their own player id.
+  foreach (array('', '/edit', '/find-tournaments') as $suffix) {
+    $items['my-player' . $suffix] = array(
+      'page callback'    => 'pool_tournament_my_player_redirect',
+      'page arguments'   => array($suffix),
+      'access callback'  => 'pool_tournament_my_player_access',
+    );
+  }
 
   // ── Player bundle admin ────────────────────────────────────────────────────
   $items['admin/structure/player-bundle'] = array(
@@ -409,14 +361,13 @@ function pool_tournament_menu() {
     );
   }
 
-  // ── Reference entity routes (player_type, game_type, tournament_type, venue, sanctioning_body) ─
+  // ── Reference entity routes (player_type only) ──────────────────────────
+  // game_type/sanctioning_body/rating_authority are taxonomy vocabularies
+  // now (managed at admin/structure/taxonomy/<name>, core's own UI), venue
+  // is a node content type, and tournament_type was removed entirely --
+  // see the file header comment.
   $ref_entities = array(
-    'player_type'     => array('path' => 'player-type',     'title' => 'Player Types',     'config' => 'player_type.bundle',     'id_key' => 'player_type_id'),
-    'game_type'       => array('path' => 'game-type',       'title' => 'Game Types',       'config' => 'game_type.bundle',       'id_key' => 'game_type_id'),
-    'tournament_type' => array('path' => 'tournament-type', 'title' => 'Tournament Types', 'config' => 'tournament_type.bundle', 'id_key' => 'tournament_type_id'),
-    'venue'           => array('path' => 'venue',           'title' => 'Venues',           'config' => 'venue.bundle',           'id_key' => 'venue_id'),
-    'sanctioning_body' => array('path' => 'sanctioning-body', 'title' => 'Sanctioning Bodies', 'config' => 'sanctioning_body.bundle', 'id_key' => 'sanctioning_body_id'),
-    'rating_authority' => array('path' => 'rating-authority', 'title' => 'Rating Authorities', 'config' => 'rating_authority.bundle', 'id_key' => 'rating_authority_id'),
+    'player_type' => array('path' => 'player-type', 'title' => 'Player Types', 'config' => 'player_type.bundle', 'id_key' => 'player_type_id'),
   );
 
   foreach ($ref_entities as $entity_type => $def) {
@@ -567,11 +518,6 @@ function pool_tournament_player_bundle_load($bundle) {
   return $config ?: FALSE;
 }
 function pool_tournament_player_type_load($id) { return entity_load('player_type', $id); }
-function pool_tournament_game_type_load($id)   { return entity_load('game_type',   $id); }
-function pool_tournament_tournament_type_load($id) { return entity_load('tournament_type', $id); }
-function pool_tournament_venue_load($id)       { return entity_load('venue', $id); }
-function pool_tournament_sanctioning_body_load($id) { return entity_load('sanctioning_body', $id); }
-function pool_tournament_rating_authority_load($id) { return entity_load('rating_authority', $id); }
 
 /**
  * Menu title callback / generic label getter for our entity classes.
@@ -617,14 +563,7 @@ function pool_tournament_tournaments_page() {
     }
   }
 
-  foreach (_pool_tournament_preference_field_map() as $ptype => $field_name) {
-    if (empty($prefs[$ptype])) {
-      continue;
-    }
-    $alias = $query->leftJoin('field_data_' . $field_name, $field_name,
-      "%alias.entity_id = n.nid AND %alias.entity_type = 'node' AND %alias.deleted = 0");
-    $query->condition($alias . '.' . $field_name . '_value', $prefs[$ptype], 'IN');
-  }
+  _pool_tournament_apply_preference_filter($query, $prefs);
 
   $result = $query->orderBy('n.created', 'ASC')->execute();
 
@@ -712,11 +651,7 @@ function pool_tournament_player_view_page($player) {
 function pool_tournament_ref_entity_list_page($entity_type) {
   $entities = entity_load_multiple($entity_type);
   $rows     = array();
-  $path_map = array(
-    'player_type' => 'player-type', 'game_type' => 'game-type',
-    'tournament_type' => 'tournament-type', 'venue' => 'venue',
-    'sanctioning_body' => 'sanctioning-body', 'rating_authority' => 'rating-authority',
-  );
+  $path_map = array('player_type' => 'player-type');
   $base = $path_map[$entity_type];
 
   $extra_columns = _pool_tournament_ref_entity_extra_columns($entity_type);
@@ -751,27 +686,15 @@ function pool_tournament_ref_entity_list_page($entity_type) {
 /**
  * Extra per-entity-type columns to show on a ref entity listing page,
  * beyond the universal Label/Bundle -- each a base-table property already
- * present on the loaded entity object (none of the 5 ref entity types use
- * Field API for these, so no field_get_items() is needed).
+ * present on the loaded entity object (player_type doesn't use Field API
+ * for these, so no field_get_items() is needed).
  */
 function _pool_tournament_ref_entity_extra_columns($entity_type) {
   switch ($entity_type) {
-    case 'venue':
-      return array(
-        array('property' => 'address',     'label' => t('Address')),
-        array('property' => 'city',        'label' => t('City')),
-        array('property' => 'state',       'label' => t('State')),
-        array('property' => 'zip',         'label' => t('Zip')),
-        array('property' => 'phone',       'label' => t('Phone')),
-        array('property' => 'num_tables',  'label' => t('Tables')),
-      );
     case 'player_type':
       return array(
-        array('property' => 'players_per_side', 'label' => t('Players per side')),
-      );
-    case 'sanctioning_body':
-      return array(
-        array('property' => 'rulebook_url', 'label' => t('Rulebook URL')),
+        array('property' => 'min_players', 'label' => t('Min players')),
+        array('property' => 'max_players', 'label' => t('Max players')),
       );
     default:
       return array();
@@ -779,11 +702,7 @@ function _pool_tournament_ref_entity_extra_columns($entity_type) {
 }
 
 function pool_tournament_ref_entity_add_page($entity_type, $path) {
-  $prefix_map = array(
-    'player_type' => 'player_type.bundle', 'game_type' => 'game_type.bundle',
-    'tournament_type' => 'tournament_type.bundle', 'venue' => 'venue.bundle',
-    'sanctioning_body' => 'sanctioning_body.bundle', 'rating_authority' => 'rating_authority.bundle',
-  );
+  $prefix_map = array('player_type' => 'player_type.bundle');
   $bundles = _pool_tournament_bundle_list($prefix_map[$entity_type]);
   if (count($bundles) === 1) {
     backdrop_goto($path . '/add/' . key($bundles));
@@ -798,8 +717,8 @@ function pool_tournament_ref_entity_add_page($entity_type, $path) {
 function pool_tournament_ref_entity_view($entity_type, $entity) {
   // Same entity_view() signature fix as pool_tournament_player_view_page().
   // No naming-collision risk here (unlike that function) since
-  // "ref_entity_view" doesn't match {module}_{entity_type}_view for any of
-  // player_type/game_type/tournament_type/venue.
+  // "ref_entity_view" doesn't match {module}_{entity_type}_view for
+  // player_type, the only remaining type that uses this generic page.
   return entity_view($entity, 'full');
 }
 
@@ -819,12 +738,47 @@ function pool_tournament_ref_entity_add_form_page($entity_type, $bundle, $id_key
 // Player preferences access
 // ---------------------------------------------------------------------------
 
+/**
+ * Access callback for player/%player/find-tournaments -- own linked
+ * player, or an admin/player-manager acting on someone else's behalf.
+ * Saved preferences themselves are edited on the player edit form now
+ * (pool_tournament_player_form()), not a separate tab, but this callback
+ * name is kept since find-tournaments pre-fills from those same saved
+ * preferences and needs the identical access rule.
+ */
 function pool_tournament_player_preferences_access($player) {
   global $user;
   if (user_access('administer pool tournament') || user_access('manage players')) {
     return TRUE;
   }
   return user_access('edit own player') && isset($player->uid) && $player->uid == $user->uid;
+}
+
+/**
+ * Access callback for the "Find Players" ad-hoc search
+ * (pool_tournament_find_players_form()) -- the node-independent
+ * equivalent of pool_tournament_tournament_td_access(), needed because
+ * this tool searches against a hypothetical, not-yet-created tournament,
+ * so there's no node to check a td_uid against. TRUE for a site admin, or
+ * for anyone who is the assigned TD of at least one existing tournament.
+ *
+ * Deliberately does NOT implement the fuller TD/Tournament-Admin role
+ * split (multi-TD-per-venue, one-TD-per-stage, a TA role with elevated
+ * BM permissions) described in the 2026-12-04 planning discussion --
+ * that's separate future work, parked until stage-level BM sync is
+ * designed. This is just today's existing TD/admin notion, made usable
+ * without a node.
+ */
+function pool_tournament_td_or_admin_access() {
+  if (user_access('administer pool tournament')) {
+    return TRUE;
+  }
+  global $user;
+  return (bool) db_select('pool_tournament_tournament_extra', 'e')
+    ->condition('td_uid', $user->uid)
+    ->countQuery()
+    ->execute()
+    ->fetchField();
 }
 
 // ---------------------------------------------------------------------------
@@ -875,7 +829,17 @@ function _pool_tournament_registration_is_open($node) {
  */
 function _pool_tournament_open_registration($node) {
   module_load_include('inc', 'pool_tournament', 'includes/pool_tournament.bracket');
-  $result = pool_tournament_bracket_create_tournament($node->title);
+  // Bracket manager rejects a blank name with a 400 -- skip the call
+  // entirely rather than let it fail every time for a node saved with no
+  // title (e.g. mid-edit); the tournament still opens on the Backdrop
+  // side, just without a bracket manager counterpart until it's renamed
+  // and this fires again on a later edit.
+  $has_title = trim((string) $node->title) !== '';
+  $result = $has_title ? pool_tournament_bracket_create_tournament($node->title) : FALSE;
+  if (!$has_title) {
+    watchdog('pool_tournament', 'Tournament node @nid has no title -- skipped bracket manager sync.',
+      array('@nid' => $node->nid), WATCHDOG_WARNING);
+  }
   if ($result && !empty($result['id'])) {
     // Store the bracket manager ID back on the node.
     $node->field_bracket_manager_id[LANGUAGE_NONE][0]['value'] = $result['id'];
@@ -984,20 +948,28 @@ function pool_tournament_node_delete($node) {
 }
 
 /**
- * Upserts the tournament's team_size, rating_authority_id,
- * rating_threshold, and td_uid into pool_tournament_tournament_extra.
+ * Upserts the tournament's team_size, mixed, scotch, rating_authority_id,
+ * rating_threshold, handicap_points_per_game, handicap_max_game_diff, and
+ * td_uid into pool_tournament_tournament_extra.
  *
- * team_size is only meaningful when the tournament's player_type resolves to
- * bundle 'team' (see pool_tournament_tournament_team_size_validate()).
- * rating_authority_id is only meaningful when the tournament's
- * tournament_type resolves to bundle handicapped/fargo_limit(_handicapped),
- * and rating_threshold only for fargo_limit(_handicapped) specifically (see
- * pool_tournament_tournament_rating_validate()) -- both are decisions the
- * venue makes fresh for each tournament, not properties of the
- * tournament_type entity itself. td_uid (Tournament Director) is a plain
- * Backdrop user reference, not conditional on anything else. All four are
- * stored here rather than as Field API fields since they're single scalars
- * with no need for Field UI/Views integration.
+ * team_size is only meaningful when the selected player_type's
+ * min_players/max_players differ (today, only bundle 'team'; see
+ * pool_tournament_tournament_team_size_validate()). mixed/scotch are two
+ * more player_type-conditional booleans -- mixed only for bundle
+ * 'partners', scotch for 'partners' or 'team' (see
+ * pool_tournament_tournament_format_modifiers_validate()).
+ * rating_authority_id/rating_threshold are only meaningful when the
+ * "Rating cap" checkbox is set -- the entry-cap side of things, a scalar
+ * check for singles, a sum check for partners/team (see
+ * pool_tournament_tournament_rating_validate()).
+ * handicap_points_per_game/handicap_max_game_diff are a separate,
+ * orthogonal concept -- the race-to-X adjustment between opponents based
+ * on their rating difference, only meaningful when the "Handicapped"
+ * checkbox is set. All of these are decisions the venue makes fresh for
+ * each tournament. td_uid (Tournament Director) is a plain Backdrop user
+ * reference, not conditional on anything else. All are stored here rather
+ * than as Field API fields since they're single scalars with no need for
+ * Field UI/Views integration.
  */
 function _pool_tournament_save_tournament_extra($node) {
   // property_exists(), not isset() -- clearing a stale value legitimately
@@ -1016,6 +988,18 @@ function _pool_tournament_save_tournament_extra($node) {
   if (property_exists($node, 'td_uid')) {
     $fields['td_uid'] = $node->td_uid ?: NULL;
   }
+  if (property_exists($node, 'handicap_points_per_game')) {
+    $fields['handicap_points_per_game'] = $node->handicap_points_per_game ?: NULL;
+  }
+  if (property_exists($node, 'handicap_max_game_diff')) {
+    $fields['handicap_max_game_diff'] = $node->handicap_max_game_diff ?: NULL;
+  }
+  if (property_exists($node, 'mixed')) {
+    $fields['mixed'] = $node->mixed ?: NULL;
+  }
+  if (property_exists($node, 'scotch')) {
+    $fields['scotch'] = $node->scotch ?: NULL;
+  }
   if (empty($fields)) {
     return;
   }
@@ -1023,6 +1007,194 @@ function _pool_tournament_save_tournament_extra($node) {
     ->key(array('nid' => $node->nid))
     ->fields($fields)
     ->execute();
+}
+
+// ---------------------------------------------------------------------------
+// Field formatters
+// ---------------------------------------------------------------------------
+
+/**
+ * Implements hook_field_formatter_info().
+ *
+ * field_player_type_id/field_venue_id/field_sanctioning_body_id all store a
+ * raw custom-entity ID in a plain number_integer field -- the form widget
+ * is swapped for an entity select in
+ * pool_tournament_tournament_node_form_alter(), but that's form-side only.
+ * Without a formatter like this, a tournament's VIEW page just showed the
+ * bare ID ("Player Type: 1"), not the entity's label. field_game_type_id
+ * doesn't need this -- it's a real taxonomy_term_reference field now (see
+ * the file header comment), which already has its own core formatter
+ * (taxonomy_term_reference_plain).
+ */
+function pool_tournament_field_formatter_info() {
+  return array(
+    'pool_tournament_entity_label' => array(
+      'label'       => t('Referenced entity label'),
+      'field types' => array('number_integer'),
+      'settings'    => array('entity_type' => ''),
+    ),
+  );
+}
+
+/**
+ * Implements hook_field_formatter_view().
+ */
+function pool_tournament_field_formatter_view($entity_type, $entity, $field, $instance, $langcode, $items, $display) {
+  $element = array();
+  if ($display['type'] !== 'pool_tournament_entity_label' || empty($display['settings']['entity_type'])) {
+    return $element;
+  }
+  $ref_entity_type = $display['settings']['entity_type'];
+  foreach ($items as $delta => $item) {
+    $referenced = !empty($item['value']) ? entity_load($ref_entity_type, $item['value']) : FALSE;
+    $element[$delta] = array(
+      '#markup' => $referenced ? check_plain($referenced->label()) : t('—'),
+    );
+  }
+  return $element;
+}
+
+// ---------------------------------------------------------------------------
+// Node view
+// ---------------------------------------------------------------------------
+
+/**
+ * Implements hook_node_view().
+ *
+ * team_size/rating_authority_id/rating_threshold/handicap_points_per_game/
+ * handicap_max_game_diff/td_uid/in_play all live in
+ * pool_tournament_tournament_extra, not Field API fields (see
+ * _pool_tournament_save_tournament_extra()) -- so unlike the node's other
+ * properties, nothing renders them on the view page by default; field
+ * display settings never touch this table. Mirrors the same applicability
+ * gating the edit form uses (pool_tournament_tournament_node_form_alter()):
+ * a property that doesn't apply to this tournament's tournament_type/
+ * player_type combination is left off the page entirely rather than shown
+ * as "N/A", consistent with the form hiding those same fields via #access
+ * instead of disabling them. td_uid and in_play aren't conditional on
+ * tournament_type/player_type at all; td_uid is simply omitted when unset,
+ * and in_play always shows (it's a plain yes/no state).
+ */
+function pool_tournament_node_view($node, $view_mode, $langcode) {
+  if ($node->type !== 'tournament' || empty($node->nid)) {
+    return;
+  }
+
+  $extra = db_select('pool_tournament_tournament_extra', 'e')
+    ->fields('e')
+    ->condition('nid', $node->nid)
+    ->execute()
+    ->fetchObject();
+  if (!$extra) {
+    return;
+  }
+
+  // Rating cap/Handicapped have no stored boolean of their own since the
+  // tournament_type entity they used to be derived from was removed
+  // (2026-12-04) -- fully recoverable from whether rating_threshold/
+  // handicap_points_per_game are non-NULL. See
+  // pool_tournament_tournament_rating_validate().
+  $needs_threshold = ($extra->rating_threshold !== NULL && $extra->rating_threshold !== '');
+  $needs_handicap  = ($extra->handicap_points_per_game !== NULL);
+  $needs_authority = $needs_threshold || $needs_handicap;
+
+  $player_type_bundle = NULL;
+  $player_type_min = NULL;
+  $player_type_max = NULL;
+  if (!empty($node->field_player_type_id[LANGUAGE_NONE][0]['value'])) {
+    $player_type = entity_load('player_type', $node->field_player_type_id[LANGUAGE_NONE][0]['value']);
+    if ($player_type) {
+      $player_type_bundle = $player_type->bundle();
+      $player_type_min    = $player_type->min_players;
+      $player_type_max    = $player_type->max_players;
+    }
+  }
+  $is_variable_size = ($player_type_min !== NULL && $player_type_max !== NULL && $player_type_min != $player_type_max);
+
+  if ($is_variable_size && $extra->team_size !== NULL) {
+    $node->content['pool_tournament_team_size'] = _pool_tournament_pseudo_field_markup(
+      t('Team size'), check_plain($extra->team_size), 'team-size'
+    );
+    $node->content['pool_tournament_team_size']['#weight'] = 4.5;
+  }
+
+  if ($player_type_bundle === 'partners' && $extra->mixed) {
+    $node->content['pool_tournament_mixed'] = _pool_tournament_pseudo_field_markup(
+      t('Mixed'), t('Yes'), 'mixed'
+    );
+    $node->content['pool_tournament_mixed']['#weight'] = 4.6;
+  }
+  if (in_array($player_type_bundle, array('partners', 'team')) && $extra->scotch) {
+    $node->content['pool_tournament_scotch'] = _pool_tournament_pseudo_field_markup(
+      t('Scotch'), t('Yes'), 'scotch'
+    );
+    $node->content['pool_tournament_scotch']['#weight'] = 4.7;
+  }
+
+  if ($needs_authority && !empty($extra->rating_authority_id)) {
+    $authority = taxonomy_term_load($extra->rating_authority_id);
+    $node->content['pool_tournament_rating_authority'] = _pool_tournament_pseudo_field_markup(
+      t('Rating Authority'), $authority ? check_plain($authority->name) : t('—'), 'rating-authority'
+    );
+    $node->content['pool_tournament_rating_authority']['#weight'] = 5.3;
+  }
+
+  if ($needs_threshold && $extra->rating_threshold !== NULL && $extra->rating_threshold !== '') {
+    $threshold_label = t('Rating threshold');
+    if ($player_type_bundle === 'team') {
+      $threshold_label = t('Team rating cap');
+    }
+    elseif ($player_type_bundle === 'partners') {
+      $threshold_label = t('Partners rating cap');
+    }
+    $node->content['pool_tournament_rating_threshold'] = _pool_tournament_pseudo_field_markup(
+      $threshold_label, check_plain($extra->rating_threshold), 'rating-threshold'
+    );
+    $node->content['pool_tournament_rating_threshold']['#weight'] = 5.5;
+  }
+
+  if ($needs_handicap && $extra->handicap_points_per_game !== NULL) {
+    $node->content['pool_tournament_handicap_points'] = _pool_tournament_pseudo_field_markup(
+      t('Handicap: points per game'), check_plain($extra->handicap_points_per_game), 'handicap-points'
+    );
+    $node->content['pool_tournament_handicap_points']['#weight'] = 5.6;
+  }
+
+  if ($needs_handicap && $extra->handicap_max_game_diff !== NULL) {
+    $node->content['pool_tournament_handicap_max_diff'] = _pool_tournament_pseudo_field_markup(
+      t('Handicap: max game differential'), check_plain($extra->handicap_max_game_diff), 'handicap-max-diff'
+    );
+    $node->content['pool_tournament_handicap_max_diff']['#weight'] = 5.7;
+  }
+
+  if (!empty($extra->td_uid)) {
+    $td_user = user_load($extra->td_uid);
+    $node->content['pool_tournament_td'] = _pool_tournament_pseudo_field_markup(
+      t('Tournament Director'), $td_user ? check_plain(user_format_name($td_user)) : t('—'), 'tournament-director'
+    );
+    $node->content['pool_tournament_td']['#weight'] = 6.5;
+  }
+
+  $node->content['pool_tournament_in_play'] = _pool_tournament_pseudo_field_markup(
+    t('Tournament in Play'), $extra->in_play ? t('Yes') : t('No'), 'in-play'
+  );
+  $node->content['pool_tournament_in_play']['#weight'] = 13;
+}
+
+/**
+ * Renders a non-Field-API property with markup matching core's inline
+ * field display (field.tpl.php's field-label-inline classes/structure) so
+ * these pseudo-fields sit visually indistinguishable from the real Field
+ * API fields around them. $value is pre-rendered markup -- callers are
+ * responsible for check_plain()'ing anything not already safe.
+ */
+function _pool_tournament_pseudo_field_markup($label, $value, $css_name) {
+  return array(
+    '#markup' => '<div class="field field-name-pool-tournament-' . $css_name . ' field-label-inline clearfix">'
+      . '<div class="field-label">' . check_plain($label) . ':&nbsp;</div>'
+      . '<div class="field-items"><div class="field-item even">' . $value . '</div></div>'
+      . '</div>',
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1042,6 +1214,29 @@ function pool_tournament_form_alter(&$form, &$form_state, $form_id) {
   // see pool_tournament_user_register_pool_player_submit().
   if ($form_id === 'user_register_form') {
     $form['#submit'][] = 'pool_tournament_user_register_pool_player_submit';
+  }
+  // Anti-autofill on the venue content type's address/city/state/zip/phone
+  // fields -- browsers will sometimes try to autofill the current user's
+  // own saved address/phone into fields named that way, which can visually
+  // overlap the label with an autofill suggestion/icon and intercept
+  // clicks. These are the *venue's* info, never the user's own. (Phone
+  // normalization itself happens on save, see pool_tournament_node_presave().)
+  if ($form_id === 'venue_node_form') {
+    foreach (array('field_address', 'field_city', 'field_state', 'field_zip', 'field_phone') as $field_name) {
+      if (isset($form[$field_name][LANGUAGE_NONE][0]['value'])) {
+        $form[$field_name][LANGUAGE_NONE][0]['value']['#attributes']['autocomplete'] = 'off';
+      }
+    }
+  }
+}
+
+/**
+ * Implements hook_node_presave().
+ */
+function pool_tournament_node_presave($node) {
+  if ($node->type === 'venue' && !empty($node->field_phone[LANGUAGE_NONE][0]['value'])) {
+    module_load_include('inc', 'pool_tournament', 'includes/pool_tournament.forms');
+    $node->field_phone[LANGUAGE_NONE][0]['value'] = _pool_tournament_normalize_phone($node->field_phone[LANGUAGE_NONE][0]['value']);
   }
 }
 
@@ -1098,6 +1293,27 @@ function pool_tournament_player_for_user($uid) {
   return $result ? reset($result) : FALSE;
 }
 
+/**
+ * Access callback for the my-player* shortcuts -- any logged-in user with
+ * a linked player record.
+ */
+function pool_tournament_my_player_access() {
+  global $user;
+  return (bool) pool_tournament_player_for_user($user->uid);
+}
+
+/**
+ * Page callback for my-player, my-player/edit, my-player/find-tournaments
+ * -- redirects to the equivalent player/<id>[/suffix] path for the
+ * current user's own linked player, so a pool_player-role user never
+ * needs to know their own player id.
+ */
+function pool_tournament_my_player_redirect($suffix = '') {
+  global $user;
+  $player = pool_tournament_player_for_user($user->uid);
+  backdrop_goto('player/' . $player->id() . $suffix);
+}
+
 // ---------------------------------------------------------------------------
 // Views integration
 // ---------------------------------------------------------------------------
@@ -1129,9 +1345,10 @@ function pool_tournament_views_query_alter(&$view, &$query) {
       continue;
     }
     $table = 'field_data_' . $field_name;
+    $column = _pool_tournament_preference_field_column($field_name);
     $condition = db_or();
     foreach ($prefs[$ptype] as $entity_id) {
-      $condition->condition($table . '.field_' . $ptype . '_id_value', $entity_id);
+      $condition->condition($table . '.' . $field_name . '_' . $column, $entity_id);
     }
     $query->add_where('preferences_' . $ptype, $condition);
   }
@@ -1216,10 +1433,54 @@ function _pool_tournament_preference_field_map() {
   return array(
     'game_type'        => 'field_game_type_id',
     'player_type'      => 'field_player_type_id',
-    'tournament_type'  => 'field_tournament_type_id',
     'venue'            => 'field_venue_id',
     'sanctioning_body' => 'field_sanctioning_body_id',
   );
+}
+
+/**
+ * The Field API storage column holding a preference-matchable field's
+ * single scalar value -- 'tid' for the taxonomy_term_reference fields
+ * (field_game_type_id, field_sanctioning_body_id), 'target_id' for the
+ * entityreference field (field_venue_id), 'value' for the rest (plain
+ * number_integer fields).
+ */
+function _pool_tournament_preference_field_column($field_name) {
+  if (in_array($field_name, array('field_game_type_id', 'field_sanctioning_body_id'), TRUE)) {
+    return 'tid';
+  }
+  if ($field_name === 'field_venue_id') {
+    return 'target_id';
+  }
+  return 'value';
+}
+
+/**
+ * Adds a "matches this preference map" filter to a tournament-node query,
+ * joining each preference dimension's Field API table and restricting it
+ * to the preferred IDs -- same "no preference on a dimension = no
+ * restriction" semantics as pool_tournament_preferences_match(), just
+ * expressed as SQL instead of a PHP comparison (used where filtering at
+ * the DB level, not loading every tournament node, is what's needed).
+ * Shared by pool_tournament_tournaments_page() (saved preferences) and
+ * _pool_tournament_find_matching_tournaments() (ad-hoc search prefs).
+ *
+ * @param SelectQuery $query
+ *   A query already selecting from {node} aliased 'n'.
+ * @param array $prefs
+ *   Preference_type => array of preferred entity IDs, as returned by
+ *   _pool_tournament_player_preferences_load() (or an ad-hoc equivalent).
+ */
+function _pool_tournament_apply_preference_filter(SelectQuery $query, array $prefs) {
+  foreach (_pool_tournament_preference_field_map() as $ptype => $field_name) {
+    if (empty($prefs[$ptype])) {
+      continue;
+    }
+    $column = _pool_tournament_preference_field_column($field_name);
+    $alias = $query->leftJoin('field_data_' . $field_name, $field_name,
+      "%alias.entity_id = n.nid AND %alias.entity_type = 'node' AND %alias.deleted = 0");
+    $query->condition($alias . '.' . $field_name . '_' . $column, $prefs[$ptype], 'IN');
+  }
 }
 
 function _pool_tournament_bundle_list($config_prefix) {
